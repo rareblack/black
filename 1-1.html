@@ -1,15 +1,454 @@
 <!doctype html>
+<html lang="ko">
 <head>
-    <title> 제목이다. </title>
-    <meta charset="UTF-8">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Canvas Platformer Demo</title>
+  <style>
+    :root {
+      color-scheme: only light;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #1f2a44;
+      font-family: Arial, sans-serif;
+      color: #fff;
+    }
+
+    .game-wrap {
+      width: 860px;
+      max-width: calc(100vw - 24px);
+    }
+
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      border: 3px solid #0f1628;
+      border-radius: 10px;
+      box-shadow: 0 14px 24px rgba(0, 0, 0, 0.4);
+      background: #5c94fc;
+    }
+
+    .help {
+      margin-top: 10px;
+      font-size: 14px;
+      opacity: 0.95;
+    }
+  </style>
 </head>
-
-
 <body>
-    
-<h3>                 
-    What is <u>MLflow</u>?
-</h3>
+  <div class="game-wrap">
+    <canvas id="game" width="800" height="450"></canvas>
+    <p class="help">조작법: ← → 이동, Space 점프 (적 머리를 밟으면 처치)</p>
+  </div>
 
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
 
+    const GAME_WIDTH = canvas.width;
+    const GAME_HEIGHT = canvas.height;
+    const TILE = 40;
+    const WORLD_COLS = 80;
+    const WORLD_ROWS = 12;
+    const WORLD_WIDTH = WORLD_COLS * TILE;
+
+    const physics = {
+      gravity: 1700,
+      moveSpeed: 260,
+      jumpVelocity: 700,
+      maxFallSpeed: 1000,
+    };
+
+    const keys = {
+      left: false,
+      right: false,
+      jumpPressed: false,
+      jumpHeld: false,
+    };
+
+    const blockTypes = {
+      GROUND: 'ground',
+      BRICK: 'brick',
+      QUESTION: 'question',
+      PIPE_TOP_LEFT: 'pipeTopLeft',
+      PIPE_TOP_RIGHT: 'pipeTopRight',
+      PIPE_BODY_LEFT: 'pipeBodyLeft',
+      PIPE_BODY_RIGHT: 'pipeBodyRight',
+    };
+
+    const solidBlocks = new Set(Object.values(blockTypes));
+
+    const level = Array.from({ length: WORLD_ROWS }, () => Array(WORLD_COLS).fill(null));
+
+    function setTile(col, row, type) {
+      if (col < 0 || col >= WORLD_COLS || row < 0 || row >= WORLD_ROWS) return;
+      level[row][col] = type;
+    }
+
+    function fillGround(startCol, endCol, startRow = 10) {
+      for (let c = startCol; c <= endCol; c++) {
+        for (let r = startRow; r < WORLD_ROWS; r++) {
+          setTile(c, r, blockTypes.GROUND);
+        }
+      }
+    }
+
+    function placePipe(col, topRow, height = 2) {
+      setTile(col, topRow, blockTypes.PIPE_TOP_LEFT);
+      setTile(col + 1, topRow, blockTypes.PIPE_TOP_RIGHT);
+      for (let i = 1; i < height; i++) {
+        setTile(col, topRow + i, blockTypes.PIPE_BODY_LEFT);
+        setTile(col + 1, topRow + i, blockTypes.PIPE_BODY_RIGHT);
+      }
+    }
+
+    // Stage 1-1 style layout.
+    fillGround(0, 79);
+
+    [
+      [12, 7], [13, 7], [14, 7],
+      [20, 6], [21, 6], [23, 6],
+      [34, 7], [35, 7], [36, 7],
+      [48, 6], [50, 6], [51, 6],
+      [63, 7], [64, 7],
+    ].forEach(([c, r]) => setTile(c, r, blockTypes.BRICK));
+
+    [
+      [22, 6],
+      [37, 7],
+      [49, 6],
+      [65, 7],
+    ].forEach(([c, r]) => setTile(c, r, blockTypes.QUESTION));
+
+    placePipe(16, 8, 3);
+    placePipe(28, 7, 4);
+    placePipe(42, 8, 3);
+    placePipe(58, 6, 5);
+
+    const player = {
+      x: 80,
+      y: 0,
+      w: 28,
+      h: 36,
+      vx: 0,
+      vy: 0,
+      onGround: false,
+      alive: true,
+      score: 0,
+    };
+
+    const enemies = [
+      { x: 620, y: 0, w: 30, h: 28, vx: -90, vy: 0, alive: true },
+      { x: 1120, y: 0, w: 30, h: 28, vx: -90, vy: 0, alive: true },
+      { x: 1750, y: 0, w: 30, h: 28, vx: -90, vy: 0, alive: true },
+    ];
+
+    const camera = {
+      x: 0,
+      y: 0,
+    };
+
+    let lastTime = 0;
+    let gameOver = false;
+
+    function getTileRect(col, row) {
+      return {
+        x: col * TILE,
+        y: row * TILE,
+        w: TILE,
+        h: TILE,
+      };
+    }
+
+    function getSolidTilesNear(rect) {
+      const left = Math.floor(rect.x / TILE) - 1;
+      const right = Math.floor((rect.x + rect.w) / TILE) + 1;
+      const top = Math.floor(rect.y / TILE) - 1;
+      const bottom = Math.floor((rect.y + rect.h) / TILE) + 1;
+      const tiles = [];
+
+      for (let row = top; row <= bottom; row++) {
+        if (row < 0 || row >= WORLD_ROWS) continue;
+        for (let col = left; col <= right; col++) {
+          if (col < 0 || col >= WORLD_COLS) continue;
+          const tile = level[row][col];
+          if (solidBlocks.has(tile)) {
+            tiles.push(getTileRect(col, row));
+          }
+        }
+      }
+
+      return tiles;
+    }
+
+    function aabbOverlap(a, b) {
+      return (
+        a.x < b.x + b.w &&
+        a.x + a.w > b.x &&
+        a.y < b.y + b.h &&
+        a.y + a.h > b.y
+      );
+    }
+
+    function resolveEntityCollisions(entity, dt) {
+      entity.x += entity.vx * dt;
+      for (const tile of getSolidTilesNear(entity)) {
+        if (!aabbOverlap(entity, tile)) continue;
+        if (entity.vx > 0) {
+          entity.x = tile.x - entity.w;
+        } else if (entity.vx < 0) {
+          entity.x = tile.x + tile.w;
+        }
+        entity.vx = 0;
+      }
+
+      entity.y += entity.vy * dt;
+      entity.onGround = false;
+      for (const tile of getSolidTilesNear(entity)) {
+        if (!aabbOverlap(entity, tile)) continue;
+        if (entity.vy > 0) {
+          entity.y = tile.y - entity.h;
+          entity.vy = 0;
+          entity.onGround = true;
+        } else if (entity.vy < 0) {
+          entity.y = tile.y + tile.h;
+          entity.vy = 0;
+        }
+      }
+
+      if (entity.y > GAME_HEIGHT + 500) {
+        entity.alive = false;
+      }
+    }
+
+    function updatePlayer(dt) {
+      if (!player.alive) return;
+
+      player.vx = 0;
+      if (keys.left) player.vx -= physics.moveSpeed;
+      if (keys.right) player.vx += physics.moveSpeed;
+
+      if (keys.jumpPressed && player.onGround) {
+        player.vy = -physics.jumpVelocity;
+        player.onGround = false;
+      }
+      keys.jumpPressed = false;
+
+      player.vy += physics.gravity * dt;
+      if (player.vy > physics.maxFallSpeed) {
+        player.vy = physics.maxFallSpeed;
+      }
+
+      resolveEntityCollisions(player, dt);
+
+      if (!player.alive) {
+        gameOver = true;
+      }
+
+      player.x = Math.max(0, Math.min(player.x, WORLD_WIDTH - player.w));
+
+      camera.x = player.x + player.w / 2 - GAME_WIDTH / 2;
+      camera.x = Math.max(0, Math.min(camera.x, WORLD_WIDTH - GAME_WIDTH));
+    }
+
+    function updateEnemies(dt) {
+      for (const enemy of enemies) {
+        if (!enemy.alive) continue;
+
+        enemy.vy += physics.gravity * dt;
+        if (enemy.vy > physics.maxFallSpeed) {
+          enemy.vy = physics.maxFallSpeed;
+        }
+
+        const prevX = enemy.x;
+        resolveEntityCollisions(enemy, dt);
+
+        if (enemy.vx === 0 || Math.abs(enemy.x - prevX) < 0.01) {
+          enemy.vx = enemy.vx >= 0 ? -90 : 90;
+        }
+
+        const direction = Math.sign(enemy.vx) || -1;
+        const frontX = direction > 0 ? enemy.x + enemy.w + 2 : enemy.x - 2;
+        const footY = enemy.y + enemy.h + 1;
+        const footCol = Math.floor(frontX / TILE);
+        const footRow = Math.floor(footY / TILE);
+        const hasGroundAhead =
+          footCol >= 0 &&
+          footCol < WORLD_COLS &&
+          footRow >= 0 &&
+          footRow < WORLD_ROWS &&
+          solidBlocks.has(level[footRow][footCol]);
+
+        if (!hasGroundAhead && enemy.onGround) {
+          enemy.vx *= -1;
+        }
+      }
+    }
+
+    function handleEnemyInteractions() {
+      for (const enemy of enemies) {
+        if (!enemy.alive || !player.alive) continue;
+        if (!aabbOverlap(player, enemy)) continue;
+
+        const playerBottom = player.y + player.h;
+        const enemyTop = enemy.y;
+        const stomped = player.vy > 0 && playerBottom - enemyTop < 20;
+
+        if (stomped) {
+          enemy.alive = false;
+          player.vy = -physics.jumpVelocity * 0.55;
+          player.score += 100;
+        } else {
+          player.alive = false;
+          gameOver = true;
+        }
+      }
+    }
+
+    function drawTile(type, x, y) {
+      switch (type) {
+        case blockTypes.GROUND:
+          ctx.fillStyle = '#B5662F';
+          ctx.fillRect(x, y, TILE, TILE);
+          ctx.fillStyle = '#8A451A';
+          ctx.fillRect(x, y + TILE - 10, TILE, 10);
+          break;
+        case blockTypes.BRICK:
+          ctx.fillStyle = '#C0602D';
+          ctx.fillRect(x, y, TILE, TILE);
+          ctx.strokeStyle = '#8a3c18';
+          for (let i = 1; i < 4; i++) {
+            ctx.beginPath();
+            ctx.moveTo(x, y + i * 10);
+            ctx.lineTo(x + TILE, y + i * 10);
+            ctx.stroke();
+          }
+          break;
+        case blockTypes.QUESTION:
+          ctx.fillStyle = '#FFCC2E';
+          ctx.fillRect(x, y, TILE, TILE);
+          ctx.fillStyle = '#8B5A00';
+          ctx.font = 'bold 26px Arial';
+          ctx.fillText('?', x + 12, y + 30);
+          break;
+        case blockTypes.PIPE_TOP_LEFT:
+        case blockTypes.PIPE_TOP_RIGHT:
+          ctx.fillStyle = '#20A63A';
+          ctx.fillRect(x, y, TILE, TILE);
+          ctx.fillStyle = '#2bc34a';
+          ctx.fillRect(x + 4, y + 4, TILE - 8, 8);
+          break;
+        case blockTypes.PIPE_BODY_LEFT:
+        case blockTypes.PIPE_BODY_RIGHT:
+          ctx.fillStyle = '#1B8E33';
+          ctx.fillRect(x, y, TILE, TILE);
+          break;
+      }
+    }
+
+    function render() {
+      ctx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+      ctx.fillStyle = '#5C94FC';
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+      const startCol = Math.floor(camera.x / TILE);
+      const endCol = Math.ceil((camera.x + GAME_WIDTH) / TILE);
+
+      for (let row = 0; row < WORLD_ROWS; row++) {
+        for (let col = startCol; col <= endCol; col++) {
+          const type = level[row]?.[col];
+          if (!type) continue;
+          const drawX = col * TILE - camera.x;
+          const drawY = row * TILE - camera.y;
+          drawTile(type, drawX, drawY);
+        }
+      }
+
+      for (const enemy of enemies) {
+        if (!enemy.alive) continue;
+        ctx.fillStyle = '#7A3E16';
+        ctx.fillRect(enemy.x - camera.x, enemy.y - camera.y, enemy.w, enemy.h);
+        ctx.fillStyle = '#F7E1B5';
+        ctx.fillRect(enemy.x - camera.x + 4, enemy.y - camera.y + 10, enemy.w - 8, 8);
+      }
+
+      if (player.alive) {
+        ctx.fillStyle = '#D11F1F';
+        ctx.fillRect(player.x - camera.x, player.y - camera.y, player.w, player.h);
+        ctx.fillStyle = '#1E4FBF';
+        ctx.fillRect(player.x - camera.x, player.y - camera.y + 20, player.w, 16);
+      }
+
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillRect(0, 0, 170, 56);
+      ctx.fillStyle = '#fff';
+      ctx.font = '18px Arial';
+      ctx.fillText(`Score: ${player.score}`, 12, 24);
+      ctx.fillText(`X: ${Math.floor(player.x)}`, 12, 46);
+
+      if (gameOver) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 58px Arial';
+        ctx.fillText('GAME OVER', GAME_WIDTH / 2 - 180, GAME_HEIGHT / 2);
+        ctx.font = '20px Arial';
+        ctx.fillText('새로고침하여 다시 시작하세요', GAME_WIDTH / 2 - 130, GAME_HEIGHT / 2 + 40);
+      }
+    }
+
+    function gameLoop(timestamp) {
+      const dt = Math.min((timestamp - lastTime) / 1000, 0.033);
+      lastTime = timestamp;
+
+      if (!gameOver) {
+        updatePlayer(dt);
+        updateEnemies(dt);
+        handleEnemyInteractions();
+      }
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    function dropEntityToGround(entity) {
+      for (let i = 0; i < 200; i++) {
+        entity.vy += physics.gravity * (1 / 120);
+        resolveEntityCollisions(entity, 1 / 120);
+        if (entity.onGround) break;
+      }
+      entity.vy = 0;
+    }
+
+    dropEntityToGround(player);
+    enemies.forEach(dropEntityToGround);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.code === 'ArrowLeft') keys.left = true;
+      if (e.code === 'ArrowRight') keys.right = true;
+      if (e.code === 'Space') {
+        if (!keys.jumpHeld) {
+          keys.jumpPressed = true;
+        }
+        keys.jumpHeld = true;
+      }
+    });
+
+    document.addEventListener('keyup', (e) => {
+      if (e.code === 'ArrowLeft') keys.left = false;
+      if (e.code === 'ArrowRight') keys.right = false;
+      if (e.code === 'Space') keys.jumpHeld = false;
+    });
+
+    requestAnimationFrame((time) => {
+      lastTime = time;
+      gameLoop(time);
+    });
+  </script>
 </body>
+</html>
